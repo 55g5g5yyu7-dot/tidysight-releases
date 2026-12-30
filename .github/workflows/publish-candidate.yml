@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ env.CANDIDATE_REF }}
+          ref: refs/tags/${{ env.CANDIDATE_REF }}
       - name: Verify candidate package, SHA-256, size and original certificate
         shell: bash
         run: |
