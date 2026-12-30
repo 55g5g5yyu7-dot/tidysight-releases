@@ -1,0 +1,92 @@
+name: Publish verified TidySight APK
+on:
+  push:
+    tags:
+      - 'candidate/v*'
+permissions:
+  contents: write
+concurrency:
+  group: tidysight-public-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_CERT: 21750a0920676a4f0e34225e17bd4219a623daacba66dca0c9d61061fcf3f143
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify candidate package, SHA-256, size and original certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,zipfile
+          feed=json.loads(pathlib.Path('candidate/latest.json').read_text())
+          version=feed['versionName']; code=feed['versionCode']
+          assert re.fullmatch(r'[0-9]+\.[0-9]+-alpha[0-9]+',version)
+          assert isinstance(code,int) and code>0
+          assert os.environ['GITHUB_REF_NAME']=='candidate/v'+version
+          assert feed['package']=='ru.tidysight.app'
+          apk=pathlib.Path('candidate')/('TidySight-'+version+'.apk')
+          assert set(p.name for p in apk.parent.iterdir())=={apk.name,'latest.json'}
+          assert apk.stat().st_size==feed['size']
+          assert hashlib.sha256(apk.read_bytes()).hexdigest()==feed['sha256']
+          assert feed['apkUrl']=='https://github.com/'+os.environ['RELEASE_REPO']+'/releases/download/v'+version+'/'+apk.name
+          with zipfile.ZipFile(apk) as z:
+              libs={p.split('/')[1] for p in z.namelist() if p.startswith('lib/') and p.endswith('.so')}
+              assert libs=={'arm64-v8a','armeabi-v7a'}
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write(f'VERSION_NAME={version}\nVERSION_CODE={code}\nAPK={apk}\n')
+          PY
+          VERSION_NAME="$(python3 -c 'import json; print(json.load(open("candidate/latest.json"))["versionName"])')"
+          VERSION_CODE="$(python3 -c 'import json; print(json.load(open("candidate/latest.json"))["versionCode"])')"
+          APK="candidate/TidySight-$VERSION_NAME.apk"
+          bt="$(find "${ANDROID_HOME:?Android SDK unavailable}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$bt/apksigner" && test -x "$bt/aapt"
+          "$bt/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/signature.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/signature.txt"
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$RUNNER_TEMP/signature.txt")" -eq 1
+          "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='ru.tidysight.app' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" "$RUNNER_TEMP/badging.txt"
+      - name: Publish once and verify public download before advancing feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$RELEASE_REPO/contents/latest.json?ref=main" > "$RUNNER_TEMP/current-feed.json"
+          python3 - <<'PY'
+          import base64,json,os,pathlib
+          old=json.loads(pathlib.Path(os.environ['RUNNER_TEMP'],'current-feed.json').read_text())
+          oldfeed=json.loads(base64.b64decode(old['content']))
+          newfeed=json.loads(pathlib.Path('candidate/latest.json').read_text())
+          assert oldfeed['package']==newfeed['package']
+          assert oldfeed['versionCode']<=newfeed['versionCode'], 'Refusing downgrade'
+          if oldfeed['versionCode']==newfeed['versionCode']:
+              assert oldfeed==newfeed, 'Existing version differs; bump versionCode before publishing'
+          PY
+          tag="v$VERSION_NAME"
+          if ! gh release view "$tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release create "$tag" "$APK" --repo "$RELEASE_REPO" --title "TidySight $VERSION_NAME" --notes 'Signed technical alpha; device runtime acceptance is separate.' --prerelease
+          fi
+          mkdir -p "$RUNNER_TEMP/download-check"
+          gh release download "$tag" --repo "$RELEASE_REPO" --pattern "$(basename "$APK")" --dir "$RUNNER_TEMP/download-check"
+          cmp "$APK" "$RUNNER_TEMP/download-check/$(basename "$APK")"
+          python3 - <<'PY'
+          import os,json,base64,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP']); old=json.loads((root/'current-feed.json').read_text()); new=pathlib.Path('candidate/latest.json').read_bytes()
+          if json.loads(base64.b64decode(old['content']))!=json.loads(new):
+              (root/'feed-put.json').write_text(json.dumps({'message':'Publish TidySight '+os.environ['VERSION_NAME'],'content':base64.b64encode(new).decode(),'sha':old['sha'],'branch':'main'}))
+          PY
+          if test -f "$RUNNER_TEMP/feed-put.json"; then
+            gh api --method PUT "repos/$RELEASE_REPO/contents/latest.json" --input "$RUNNER_TEMP/feed-put.json" --jq .commit.sha
+          fi
+          gh api "repos/$RELEASE_REPO/contents/latest.json?ref=main" --jq .content | base64 -d > "$RUNNER_TEMP/verified-feed.json"
+          python3 - <<'PY'
+          import os,json,pathlib
+          assert json.loads(pathlib.Path(os.environ['RUNNER_TEMP'],'verified-feed.json').read_text())==json.loads(pathlib.Path('candidate/latest.json').read_text())
+          PY
+          cat candidate/latest.json >> "$GITHUB_STEP_SUMMARY"
