@@ -3,6 +3,12 @@ on:
   push:
     tags:
       - 'candidate/v*'
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Existing signed candidate tag to re-verify (candidate/v...)
+        type: string
+        required: true
 permissions:
   contents: write
 concurrency:
@@ -10,16 +16,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       EXPECTED_CERT: 21750a0920676a4f0e34225e17bd4219a623daacba66dca0c9d61061fcf3f143
       GH_TOKEN: ${{ github.token }}
       RELEASE_REPO: ${{ github.repository }}
+      CANDIDATE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate || github.ref_name }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: ${{ env.CANDIDATE_REF }}
       - name: Verify candidate package, SHA-256, size and original certificate
         shell: bash
         run: |
@@ -30,7 +39,7 @@ jobs:
           version=feed['versionName']; code=feed['versionCode']
           assert re.fullmatch(r'[0-9]+\.[0-9]+-alpha[0-9]+',version)
           assert isinstance(code,int) and code>0
-          assert os.environ['GITHUB_REF_NAME']=='candidate/v'+version
+          assert os.environ['CANDIDATE_REF']=='candidate/v'+version
           assert feed['package']=='ru.tidysight.app'
           apk=pathlib.Path('candidate')/('TidySight-'+version+'.apk')
           assert set(p.name for p in apk.parent.iterdir())=={apk.name,'latest.json'}
@@ -49,8 +58,8 @@ jobs:
           bt="$(find "${ANDROID_HOME:?Android SDK unavailable}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           test -x "$bt/apksigner" && test -x "$bt/aapt"
           "$bt/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/signature.txt"
-          grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/signature.txt"
-          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$RUNNER_TEMP/signature.txt")" -eq 1
+          grep -Ex "(Signer #1|V[0-9.]+ Signer):? certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/signature.txt"
+          grep -Fx "Number of signers: 1" "$RUNNER_TEMP/signature.txt"
           "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='ru.tidysight.app' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" "$RUNNER_TEMP/badging.txt"
       - name: Publish once and verify public download before advancing feed
