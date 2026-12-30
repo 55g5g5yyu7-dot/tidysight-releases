@@ -1,8 +1,8 @@
 {
   "package": "ru.tidysight.app",
-  "versionCode": 17,
-  "versionName": "0.6-alpha17",
-  "size": 18437120,
-  "sha256": "721f67d2f1a7cbc3dfba65c859726a7655f55cfb8776325e176c4bd85f0ff868",
-  "apkUrl": "https://github.com/55g5g5yyu7-dot/tidysight-releases/releases/download/v0.6-alpha17/TidySight-0.6-alpha17.apk"
+  "versionCode": 18,
+  "versionName": "0.6-alpha18",
+  "size": 18441216,
+  "sha256": "747793f12917cf80acf1343a1521ec4e41ab50858b1cbaa036d3adb82aaeac87",
+  "apkUrl": "https://github.com/55g5g5yyu7-dot/tidysight-releases/releases/download/v0.6-alpha18/TidySight-0.6-alpha18.apk"
 }
